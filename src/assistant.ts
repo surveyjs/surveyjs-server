@@ -29,7 +29,7 @@ function allowReading(req: ExpressRequest, res: ExpressResponse, next: NextFunct
   res.status(204).end();
 }
 
-function isAllowedOrigin(origin: string, host: string, allowedOrigins: string[]): boolean {
+function isAllowedOrigin(origin: string, host: string | undefined, allowedOrigins: string[]): boolean {
   if (allowedOrigins.includes(origin.toLowerCase())) return true;
   try {
     const url = new URL(origin);
@@ -48,7 +48,8 @@ function checkOrigin(): RequestHandler {
     .split(",").map(origin => origin.trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean);
   return (req, res, next) => {
     const origin = req.headers.origin;
-    if (!origin || isAllowedOrigin(origin, req.host, allowedOrigins)) { next(); return; }
+    // Not `req.host`: behind a proxy it comes from X-Forwarded-Host, which a page of another site can send
+    if (!origin || isAllowedOrigin(origin, req.headers.host, allowedOrigins)) { next(); return; }
     sendError(res, 403, { code: "AUTH_FAILED", message: `The site ${origin} is not allowed. Add it to AI_ASSISTANT_ALLOWED_ORIGINS` });
   };
 }
@@ -89,6 +90,7 @@ function toFetchRequest(req: ExpressRequest, signal: AbortSignal): Request {
 async function sendFetchResponse(response: Response, res: ExpressResponse) {
   res.status(response.status);
   response.headers.forEach((value, name) => { res.setHeader(name, value); });
+  if (!response.body) { res.end(); return; }
   try {
     await pipeline(Readable.fromWeb(<any>response.body), res);
   } catch{

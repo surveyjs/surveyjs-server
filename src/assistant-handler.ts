@@ -9,7 +9,17 @@ export interface IAIUsage {
   outputTokens: number;
 }
 
-/** Calls an AI model. An error may carry the `status` of the model API and the `usage` of an answer that can't be used. */
+/** An answer of a model that can't be used, for example, a refusal. The text of this error is shown to the user. */
+export class AIAnswerError extends Error {
+  constructor(message: string, public readonly usage?: IAIUsage) {
+    super(message);
+  }
+}
+
+/**
+ * Calls an AI model. If the model has declined the request or its answer was cut off, throw `AIAnswerError`.
+ * The text of any other error stays on the server, and the user sees only its `status`, the HTTP status of the model API.
+ */
 export type AIProvider = (input: { system: string, messages: AIProviderMessage[], tools: AIProviderTool[], signal: AbortSignal }) =>
   Promise<{ toolCalls: Array<{ id: string, name: string, args: any }>, usage?: IAIUsage }>;
 
@@ -22,11 +32,17 @@ export interface AIHandlerOptions {
   /** Checks who sends a step. `body.contextType` is `"filter"` for a form filter; the other types belong to Survey Creator. */
   auth?: (req: Request, body: AIStepRequest) => Promise<{ ok: boolean, userId?: string }>;
   rateLimit?: (ctx: { userId?: string, body: AIStepRequest }) => Promise<{ ok: true } | { ok: false, retryAfterSec: number }>;
-  /** Reports the tokens of each step, including the steps that failed after the model had answered. */
+  /**
+   * Reports the tokens of each step, including the steps that failed after the model had answered.
+   * The function may be asynchronous. Its errors are written to the console and don't affect the answer.
+   */
   onUsage?: (ctx: { userId?: string, requestId: string, step: number, contextType: string, client: string, usage: IAIUsage }) => void;
   /** Default value: 60000 */
   stepTimeoutMs?: number;
-  /** Gets codes, tool names and lengths only: never the text of a user, a form, or a model. */
+  /**
+   * Gets codes, tool names and lengths only: never the text of a user, a form, or a model.
+   * Errors of this function are handled in the same way as the errors of `onUsage`.
+   */
   log?: (event: object) => void;
 }
 
@@ -138,6 +154,23 @@ function invalidRequest(message: string): Response {
   return sendError(400, { code: "INVALID_REQUEST", message });
 }
 
+/** Makes a function of the application safe to call: its error must not spoil the answer or stop the process. */
+function guard<T>(name: string, hook: ((event: T) => unknown) | undefined): (event: T) => void {
+  return event => {
+    // The promise catches the errors of both synchronous and asynchronous functions
+    new Promise(resolve => resolve(hook?.(event))).catch(error => {
+      // eslint-disable-next-line no-console
+      console.error(`The "${name}" function of the AI assistant failed:`, error);
+    });
+  };
+}
+
+function describeProviderError(err: any): string {
+  if (err instanceof AIAnswerError) return "The model provider failed: " + err.message;
+  // The text of other errors may quote the API key
+  return typeof err?.status === "number" ? `The model provider failed: HTTP ${err.status}` : "The model provider failed.";
+}
+
 /**
  * Creates a handler of one step of the SurveyJS AI protocol. The client keeps the conversation and sends it
  * with each step, so the server doesn't store anything. The answer is a stream of server-sent events.
@@ -149,7 +182,8 @@ export function createAIHandler(options: AIHandlerOptions): (req: Request) => Pr
   checkLimits(prompts);
   // The context of a request is not known until its body is parsed
   const largestRequest = Math.max(...Object.keys(prompts.contexts).map(type => prompts.contexts[type].limits.caps.requestBytes));
-  const log = options.log || (() => { });
+  const log = guard("log", options.log);
+  const onUsage = guard("onUsage", options.onUsage);
 
   return async (req: Request) => {
     const raw = await req.text();
@@ -191,9 +225,13 @@ export function createAIHandler(options: AIHandlerOptions): (req: Request) => Pr
     if (step >= plan.limits.maxSteps) return sendError(400, { code: "STEP_LIMIT", message: "Too many steps for one request." });
     const stepsLeft = plan.limits.maxSteps - step - 1;
 
-    const reportUsage = (usage: IAIUsage) => options.onUsage?.({
+    const reportUsage = (usage: IAIUsage) => onUsage({
       userId, requestId: body.requestId, step, contextType: body.contextType, client: body.client.name, usage
     });
+
+    // The client may have left while the application was checking the user: don't pay for an answer that nobody reads
+    if (req.signal?.aborted) return new Response(null, { status: 499 });
+
     const encoder = new TextEncoder();
     const abort = new AbortController();
     let timedOut = false;
@@ -230,7 +268,7 @@ export function createAIHandler(options: AIHandlerOptions): (req: Request) => Pr
           if (abort.signal.aborted && !timedOut) return;
           const code = timedOut ? "TIMEOUT" : "LLM_UNAVAILABLE";
           log({ code, status: err?.status });
-          send("error", { error: { code, message: timedOut ? "The step took too long." : "The model provider failed: " + (err?.message || err) } });
+          send("error", { error: { code, message: timedOut ? "The step took too long." : describeProviderError(err) } });
           send("done", { stepsLeft: 0 });
         } finally {
           clearTimeout(timer);

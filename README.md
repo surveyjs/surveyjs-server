@@ -334,8 +334,8 @@ new SurveyAIPlugin(survey, { serviceUrl: "http://localhost:3000/ai" });
 | Variable | Description |
 | --- | --- |
 | `AI_ASSISTANT_PROVIDER` | `openai` or `anthropic`. If it is empty, the service uses `AI_PROVIDER` or the provider whose API key is set. |
-| `AI_ASSISTANT_MODEL` | A model of the provider. Required for OpenAI. The default Anthropic model is `claude-opus-5-5`. |
-| `AI_ASSISTANT_REASONING_EFFORT` | The reasoning effort of an OpenAI reasoning model, for example, `low`. |
+| `AI_ASSISTANT_MODEL` | A model of the provider. Required for OpenAI. The default Anthropic model is `claude-opus-5-5`. Another Anthropic model must support the `effort` parameter: for example, Claude Haiku 4.5 does not. |
+| `AI_ASSISTANT_REASONING_EFFORT` | The reasoning effort of an OpenAI model, for example, `low`. Set it for reasoning models; leave it empty for the others. |
 | `AI_ASSISTANT_ALLOWED_ORIGINS` | The sites that can use the assistant, separated by commas: `https://forms.example.com, https://admin.example.com`. Pages opened from the host of this service or from `localhost` do not need to be listed. |
 | `AI_ASSISTANT_RATE_LIMIT` | The number of steps per minute for each client address. A request to the assistant takes one or more steps. Default value: `60` |
 | `AI_ASSISTANT_SERVICE_TOKEN` | A long random string. If it is set, only a backend that sends this token can use the assistant. |
@@ -355,7 +355,8 @@ import { settings } from "./settings";
 
 settings.assistantOptions = {
   auth: async (request, body) => {
-    // Respondents of a published form use the AI filter, authors use the other features
+    // Respondents of a published form use the AI filter, authors use the other features.
+    // The filter stays open to everyone: only the number of steps for each client address is limited
     if (body.contextType === "filter") return { ok: true };
     const user = await findUser(request.headers.get("Authorization"));
     return { ok: !!user, userId: user?.id };
@@ -370,7 +371,8 @@ Notes:
 
 - The text of a user and a description of the form are sent to the API of the AI provider. The service does not store or log them.
 - The service does not keep conversations: the browser sends the conversation with each step. If you run several instances of the service, set the same `AI_ASSISTANT_SIGNING_KEY` for all of them. Without this variable, a conversation cannot be continued after a restart: the user has to start a new one.
-- If the service runs behind a proxy, set `TRUST_PROXY=1` as described in [Connect Form Authors for Peer-to-Peer Editing](#connect-form-authors-for-peer-to-peer-editing).
+- If the service runs behind a proxy, set `TRUST_PROXY=1` as described in [Connect Form Authors for Peer-to-Peer Editing](#connect-form-authors-for-peer-to-peer-editing). If the proxy replaces the `Host` header, also list the site of the service in `AI_ASSISTANT_ALLOWED_ORIGINS`: the service cannot recognize its own pages.
+- If the API of the AI provider returns an error, the user sees only its HTTP status, because the text may quote your API key. To see the text, catch the error in a function that `settings.createAssistantProvider` returns.
 - Use the same version of `survey-core` and `survey-creator-core` in the service and in your application.
 
 ## Remove the Features You Do Not Need

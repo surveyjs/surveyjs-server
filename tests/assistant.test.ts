@@ -101,6 +101,32 @@ describe("/ai/step", () => {
     await expect(res.text()).rejects.toThrow();
   });
 
+  test("a client that goes away while its user is checked does not start the model", async () => {
+    const model = recorder([[reply]]);
+    let allow: () => void = () => { };
+    let started: () => void = () => { };
+    const isStarted = new Promise<void>(resolve => { started = resolve; });
+    let gone: () => void = () => { };
+    const isGone = new Promise<void>(resolve => { gone = resolve; });
+    settings.assistantOptions = {
+      auth: req => new Promise(resolve => {
+        allow = () => resolve({ ok: true });
+        req.signal.addEventListener("abort", () => gone());
+        started();
+      })
+    };
+    const url = await start({ provider: model.provider });
+    const client = new AbortController();
+    const res = fetch(url + "/ai/step", { method: "POST", body: JSON.stringify(stepBody()), signal: client.signal });
+    await isStarted;
+    client.abort();
+    await expect(res).rejects.toThrow();
+    await isGone;
+    allow();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(model.inputs).toHaveLength(0);
+  });
+
   test("a step may be larger than the default body limit; a too large one is refused in the protocol's format", async () => {
     const url = await start();
     const bodyOf = (size: number) => stepBody({ messages: [{ role: "user", text: "hello", context: { pad: "x".repeat(size) } }] });
@@ -160,6 +186,15 @@ describe("/ai/step: pages of other sites", () => {
     expect([res.status, res.body.code, res.headers.get("access-control-allow-origin")]).toEqual([403, "AUTH_FAILED", origin]);
     expect(res.body.message).toContain("AI_ASSISTANT_ALLOWED_ORIGINS");
     expect(model.inputs).toHaveLength(0);
+  });
+
+  test("a page cannot pretend to be of the same host with X-Forwarded-Host", async () => {
+    for (const TRUST_PROXY of ["", "1"]) {
+      const model = recorder([[reply]]);
+      const url = await start({ provider: model.provider, env: { TRUST_PROXY } });
+      const res = await post(url, stepBody(), { Origin: "https://evil.example", "X-Forwarded-Host": "evil.example" });
+      expect([res.status, model.inputs.length], `TRUST_PROXY=${TRUST_PROXY}`).toEqual([403, 0]);
+    }
   });
 
   test("a preflight request allows the headers that the page asks for", async () => {

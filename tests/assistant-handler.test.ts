@@ -1,7 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { surveyCorePrompts } from "survey-core/ai/prompts";
 import { creatorPrompts } from "survey-creator-core/ai/prompts";
-import { createAIHandler } from "../src/assistant-handler";
+import { AIAnswerError, createAIHandler } from "../src/assistant-handler";
 import { allPrompts, events, postStep, recorder, stepBody } from "./assistant-helpers";
 
 const reply = (text: string = "ok") => ({ id: "r1", name: "reply", args: { kind: "info", text } });
@@ -148,6 +148,16 @@ describe("signed turns", () => {
     const third = await postStep({ provider }, stepBody({ contextType: "expression", step: 1, messages: tampered }));
     expect([third.status, third.json.code]).toEqual([400, "HISTORY_TAMPERED"]);
   });
+  test("a turn of another conversation or with other loaded instructions is refused", async () => {
+    const { provider } = recorder([[outline]]);
+    const first = await postStep({ provider }, stepBody({ contextType: "expression" }));
+    const assistant = events(first.text).find(e => e.type === "assistant")?.data.message;
+    const statusOf = async (turn: any, over: any = {}) =>
+      (await postStep({ provider }, stepBody({ contextType: "expression", step: 1, messages: [{ role: "user", text: "x", context: {} }, turn, result], ...over }))).json?.code;
+    expect(await statusOf(assistant)).toBeUndefined();
+    expect(await statusOf(assistant, { conversationId: "c2" })).toBe("HISTORY_TAMPERED");
+    expect(await statusOf({ ...assistant, loadedInstructions: ["functions"] })).toBe("HISTORY_TAMPERED");
+  });
   test("the step count comes from the signed turns: a client that sends step 0 again still reaches STEP_LIMIT", async () => {
     const { provider } = recorder([[outline]]);
     const messages: any[] = [{ role: "user", text: "x", context: {} }];
@@ -181,6 +191,15 @@ describe("a failing model", () => {
     expect(events(r.text).map(e => [e.type, e.data?.error?.code])).toEqual([["status", undefined], ["error", "LLM_UNAVAILABLE"], ["done", undefined]]);
     expect(logs).toEqual([{ code: "LLM_UNAVAILABLE", status: 529 }]);
   });
+  test("the text of a provider error stays on the server: it may quote the API key", async () => {
+    const failWith = async (error: Error): Promise<string> => {
+      const r = await postStep({ provider: async () => { throw error; } }, stepBody());
+      return events(r.text).find(e => e.type === "error")?.data.error.message;
+    };
+    expect(await failWith(Object.assign(new Error("Incorrect API key provided: sk-secret"), { status: 401 }))).toBe("The model provider failed: HTTP 401");
+    expect(await failWith(new TypeError("\"sk-secret\" is an invalid header value"))).toBe("The model provider failed.");
+    expect(await failWith(new AIAnswerError("The model declined the request"))).toBe("The model provider failed: The model declined the request");
+  });
   test("a step longer than stepTimeoutMs ends with TIMEOUT", async () => {
     const provider = (input: any): Promise<any> => new Promise((_, reject) => input.signal.addEventListener("abort", () => reject(new Error("aborted"))));
     const r = await postStep({ provider, stepTimeoutMs: 30 }, stepBody());
@@ -202,6 +221,26 @@ describe("the host's hooks", () => {
     const r = await postStep({ provider, onUsage: u => usages.push(u) }, stepBody());
     expect(r.status).toBe(200);
     expect(usages).toEqual([{ userId: undefined, requestId: "q1", step: 0, contextType: "property", client: "test", usage: { inputTokens: 1, outputTokens: 1 } }]);
+  });
+  describe("onUsage and log that fail", () => {
+    const rejections: any[] = [];
+    const onRejection = (reason: any) => { rejections.push(reason); };
+    afterEach(() => { process.off("unhandledRejection", onRejection); vi.restoreAllMocks(); });
+
+    test.each([
+      ["throw", () => { throw new Error("no database"); }],
+      ["reject", async () => { throw new Error("no database"); }]
+    ])("%s: the user gets the answer, the error is reported on the server, the process goes on", async (_, fail) => {
+      process.on("unhandledRejection", onRejection);
+      const report = vi.spyOn(console, "error").mockImplementation(() => { });
+      const { provider } = recorder([[{ id: "u1", name: "no_such_tool", args: {} }], [reply()]]);
+      const r = await postStep({ provider, onUsage: fail, log: fail }, stepBody());
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(events(r.text).map(e => e.type)).toEqual(["status", "reply", "assistant", "done"]);
+      // One dropped call and one usage
+      expect(report.mock.calls.map(([, error]) => error.message)).toEqual(["no database", "no database"]);
+      expect(rejections).toEqual([]);
+    });
   });
   test("a provider may leave usage out: the step is served and onUsage gets zeros", async () => {
     const usages: any[] = [];

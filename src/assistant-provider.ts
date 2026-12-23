@@ -3,7 +3,7 @@ import {
   toAnthropicRequest, toOpenAIChatRequest, toOpenAIResponsesRequest
 } from "survey-core/ai/adapters";
 import { AiConfigurationError, chooseProvider, readVariable } from "./ai-config";
-import { AIProvider } from "./assistant-handler";
+import { AIAnswerError, AIProvider } from "./assistant-handler";
 
 const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
 const SUPPORTED_PROVIDERS = ["openai", "anthropic"];
@@ -22,7 +22,7 @@ async function post(apiName: string, url: string, headers: { [name: string]: str
 
 // A refused or cut-off answer is paid for as well, so the error carries its usage
 function getAnswer(answer: AIAdapterAnswer) {
-  if ("error" in answer) throw Object.assign(new Error(answer.error), { usage: answer.usage });
+  if ("error" in answer) throw new AIAnswerError(answer.error, answer.usage);
   return answer;
 }
 
