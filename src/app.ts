@@ -3,6 +3,7 @@ import { isSchemaObject, validateSchema, validateResponse, ISchemaValidationResu
 import { generatePdf } from "./pdf";
 import { decodeDocument, extractResponse } from "./extractor";
 import { AiConfigurationError } from "./provider";
+import { createSignalingRouter } from "./signaling";
 import { settings } from "./settings";
 
 function sendInvalidSchema(res: Response) {
@@ -26,6 +27,13 @@ export function createApp(): Express {
 
   const app = express();
 
+  // Behind a proxy, a client address is the last one in X-Forwarded-For: the proxy adds it, and a client can't forge it
+  app.set("trust proxy", process.env.TRUST_PROXY === "1" ? 1 : false);
+
+  app.get("/health", (req: Request, res: Response) => { res.status(200).json({ ok: true }); });
+
+  app.use("/signal", createSignalingRouter());
+
   // Documents are much larger than the default body limit. The parser below skips a body that is already parsed
   app.use("/extract", express.json({ limit: settings.extractBodyLimit }));
   app.use(express.json());
@@ -36,6 +44,12 @@ export function createApp(): Express {
         "error": "INVALID_JSON",
         "message": "Malformed JSON payload",
         "details": err.message
+      });
+    }
+    if ((<any>err).type === "entity.too.large") {
+      return res.status(413).type("application/json").json({
+        "error": "PAYLOAD_TOO_LARGE",
+        "message": "Request body is too large"
       });
     }
     next(err);
