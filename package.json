@@ -19,8 +19,9 @@
     "express": "^5.2.1",
     "openai": "^6.49.0",
     "sharp": "^0.33.5",
-    "survey-core": "3.1.2",
-    "survey-pdf": "3.1.2"
+    "survey-core": "file:../survey-library/packages/survey-core/build",
+    "survey-creator-core": "file:../survey-creator/packages/survey-creator-core/build",
+    "survey-pdf": "3.3.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
