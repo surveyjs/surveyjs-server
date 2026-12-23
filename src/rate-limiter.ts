@@ -17,14 +17,17 @@ export class RateLimiter {
 
   /** A token bucket: a key can spend its whole limit at once, then the limit is refilled continuously. */
   public allow(key: string): boolean {
-    const now = this.now();
-    const bucket = this.buckets.get(key) || { tokens: this.requestsPerMinute, at: now };
-    bucket.tokens = Math.min(this.requestsPerMinute, bucket.tokens + (now - bucket.at) / MINUTE_MS * this.requestsPerMinute);
-    bucket.at = now;
+    const bucket = { tokens: this.getTokens(key), at: this.now() };
+    const isAllowed = bucket.tokens >= 1;
+    if (isAllowed) bucket.tokens--;
     this.buckets.set(key, bucket);
-    if (bucket.tokens < 1) return false;
-    bucket.tokens--;
-    return true;
+    return isAllowed;
+  }
+
+  /** The time until the next request of a key is allowed. */
+  public retryAfterSec(key: string): number {
+    const missing = Math.max(0, 1 - this.getTokens(key));
+    return Math.ceil(missing / this.requestsPerMinute * MINUTE_MS / 1000);
   }
 
   /** Forgets the keys whose limit is refilled. Call it periodically. */
@@ -35,5 +38,11 @@ export class RateLimiter {
         this.buckets.delete(key);
       }
     }
+  }
+
+  private getTokens(key: string): number {
+    const bucket = this.buckets.get(key);
+    if (!bucket) return this.requestsPerMinute;
+    return Math.min(this.requestsPerMinute, bucket.tokens + (this.now() - bucket.at) / MINUTE_MS * this.requestsPerMinute);
   }
 }

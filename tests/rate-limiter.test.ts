@@ -29,6 +29,19 @@ describe("RateLimiter", () => {
     expect([1, 2, 3].map(() => limiter.allow("ip1"))).toEqual([true, true, false]);
   });
 
+  test("retryAfterSec is the time until the next allowed request, in whole seconds", () => {
+    const { limiter, clock } = limiterAt(4);
+    expect(limiter.retryAfterSec("ip1")).toBe(0);
+    for (let i = 0; i < 4; i++) limiter.allow("ip1");
+    expect(limiter.retryAfterSec("ip1")).toBe(15);
+    clock.now += 14_500;
+    expect(limiter.retryAfterSec("ip1")).toBe(1);
+    expect(limiter.allow("ip1")).toBe(false);
+    clock.now += 500;
+    expect(limiter.retryAfterSec("ip1")).toBe(0);
+    expect(limiter.allow("ip1")).toBe(true);
+  });
+
   test("sweep forgets idle keys only", () => {
     const { limiter, clock } = limiterAt(1);
     limiter.allow("idle");

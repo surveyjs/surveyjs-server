@@ -4,6 +4,7 @@ import { generatePdf } from "./pdf";
 import { decodeDocument, extractResponse } from "./extractor";
 import { AiConfigurationError } from "./provider";
 import { createSignalingRouter } from "./signaling";
+import { createAssistantRouter } from "./assistant";
 import { settings } from "./settings";
 
 function sendInvalidSchema(res: Response) {
@@ -33,6 +34,8 @@ export function createApp(): Express {
   app.get("/health", (req: Request, res: Response) => { res.status(200).json({ ok: true }); });
 
   app.use("/signal", createSignalingRouter());
+
+  app.use("/ai", createAssistantRouter());
 
   // Documents are much larger than the default body limit. The parser below skips a body that is already parsed
   app.use("/extract", express.json({ limit: settings.extractBodyLimit }));

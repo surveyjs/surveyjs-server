@@ -1,6 +1,11 @@
 import { Model, IDataVerificationOptions } from "survey-core";
 import { SurveyPDF, IDocOptions } from "survey-pdf";
+import type { AIPromptBundle } from "survey-core/ai";
+import { surveyCorePrompts } from "survey-core/ai/prompts";
+import { creatorPrompts } from "survey-creator-core/ai/prompts";
 import { LLMProvider, ExtractionOptions } from "ai-form-response-extractor";
+import { AIHandlerOptions, AIProvider } from "./assistant-handler";
+import { createAssistantProviderFromEnv } from "./assistant-provider";
 import { createProviderFromEnv } from "./provider";
 import { DEFAULT_SIGNALING_LIMITS, ISignalingLimits } from "./signaling-store";
 
@@ -64,6 +69,29 @@ export interface IValidatorSettings {
    * They are applied when the application is created.
    */
   signalingLimits: ISignalingLimits;
+  /**
+   * The prompts of the features that the AI assistant (`/ai`) serves: `surveyCorePrompts` for the form filter
+   * and `creatorPrompts` for Survey Creator. They are applied when the application is created.
+   */
+  assistantPrompts: AIPromptBundle | AIPromptBundle[];
+  /**
+   * Creates a function that sends a prompt of the AI assistant to a model. It is called once, at the first request.
+   *
+   * The default function chooses OpenAI or Anthropic by the `AI_ASSISTANT_*` and API key environment variables
+   * (see the `.env.example` file). Change this function to use another model: the `survey-core/ai/adapters` module
+   * converts prompts and answers for APIs compatible with OpenAI or Anthropic.
+   */
+  createAssistantProvider: () => AIProvider;
+  /**
+   * Options of the AI assistant. They are applied when the application is created.
+   *
+   * - `auth` - checks the user of a step
+   * - `rateLimit` - limits the steps of a user in addition to the `AI_ASSISTANT_RATE_LIMIT` environment variable
+   * - `onUsage` - reports the tokens spent on a step
+   * - `stepTimeoutMs` - the maximum duration of a step. Default value: `60000`
+   * - `log` - gets events for diagnostics. They don't contain the text of users, forms, and models
+   */
+  assistantOptions: Pick<AIHandlerOptions, "auth" | "rateLimit" | "onUsage" | "stepTimeoutMs" | "log">;
 }
 
 export const settings: IValidatorSettings = {
@@ -74,5 +102,8 @@ export const settings: IValidatorSettings = {
   createAiProvider: (): LLMProvider => createProviderFromEnv(),
   extractionOptions: {},
   extractBodyLimit: "20mb",
-  signalingLimits: DEFAULT_SIGNALING_LIMITS
+  signalingLimits: DEFAULT_SIGNALING_LIMITS,
+  assistantPrompts: [surveyCorePrompts, creatorPrompts],
+  createAssistantProvider: (): AIProvider => createAssistantProviderFromEnv(),
+  assistantOptions: {}
 };

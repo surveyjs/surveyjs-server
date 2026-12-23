@@ -1,6 +1,6 @@
 # SurveyJS Server
 
-A backend service for SurveyJS forms. Use it to detect configuration errors in survey JSON schemas, verify that collected responses conform to the corresponding schema, generate PDF documents, read responses from filled-in paper forms, and connect form authors who edit a form together.
+A backend service for SurveyJS forms. Use it to detect configuration errors in survey JSON schemas, verify that collected responses conform to the corresponding schema, generate PDF documents, read responses from filled-in paper forms, connect form authors who edit a form together, and run the AI assistant of Survey Creator.
 
 ## Overview
 
@@ -12,6 +12,7 @@ SurveyJS Server helps you:
 - Generate a PDF document from a survey schema, optionally filled with a user response.
 - Extract a user response from a scanned, photographed, or PDF copy of a filled-in form by using AI.
 - Connect the browsers of form authors for peer-to-peer collaborative editing in Survey Creator.
+- Run the AI assistant of Survey Creator and the AI filter of forms without giving the API key of an AI provider to browsers.
 
 The service can be deployed as part of your backend infrastructure and exposed via a simple HTTP API.
 
@@ -22,9 +23,10 @@ The service can be deployed as part of your backend infrastructure and exposed v
 | `POST /pdf` | [Generate a PDF document](#generate-a-pdf-document) | `survey-core`, `survey-pdf` |
 | `POST /extract` | [Extract a response from a filled-in form](#extract-a-response-from-a-filled-in-form) | `survey-core`, `ai-form-response-extractor`, and an AI provider SDK |
 | `/signal/rooms` | [Connect form authors for peer-to-peer editing](#connect-form-authors-for-peer-to-peer-editing) | &ndash; |
+| `POST /ai/step` | [Run the AI assistant](#run-the-ai-assistant) | `survey-core`, `survey-creator-core` |
 | `GET /health` | Check that the service is running: returns status 200 and `{"ok":true}` | &ndash; |
 
-Validation requires only `survey-core`. PDF generation and AI extraction are optional: if you do not need them, you can [remove their packages](#remove-the-features-you-do-not-need).
+Validation requires only `survey-core`. PDF generation and the AI features are optional: if you do not need them, you can [remove their packages](#remove-the-features-you-do-not-need).
 
 ## Getting Started
 
@@ -41,7 +43,7 @@ Once started, the service is available at `http://localhost:3000`. To use anothe
 
 ### Set Up the AI Keys
 
-The `/extract` endpoint requires an AI provider. The other endpoints work without it.
+The `/extract` and `/ai/step` endpoints require an AI provider. The other endpoints work without it.
 
 1. Copy `.env.example` to `.env`.
 2. Fill in the API key of the provider you use: `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. To process documents on your own server, set `AI_PROVIDER=ollama` and `AI_MODEL` instead.
@@ -50,10 +52,12 @@ The `/extract` endpoint requires an AI provider. The other endpoints work withou
 | Variable | Description |
 | --- | --- |
 | `AI_PROVIDER` | `openai`, `anthropic`, or `ollama`. If it is empty, the service uses the provider whose API key is set. |
-| `AI_MODEL` | A vision-capable model of the provider. If it is empty, the provider's default model is used. |
+| `AI_MODEL` | A vision-capable model of the provider for the `/extract` endpoint. If it is empty, the provider's default model is used. |
 | `OPENAI_API_KEY` | An [OpenAI API key](https://platform.openai.com/api-keys). |
 | `ANTHROPIC_API_KEY` | An [Anthropic API key](https://console.anthropic.com/settings/keys). |
 | `OLLAMA_BASE_URL` | The URL of an [Ollama](https://ollama.com/) server. Default value: `http://localhost:11434` |
+
+The AI assistant has [settings of its own](#run-the-ai-assistant).
 
 The service loads `.env` from the directory it is started in. Variables that are already set in the environment take precedence. The `.env` file is ignored by Git: do not commit API keys or put them in the source code.
 
@@ -72,7 +76,7 @@ docker run -d -p 3000:3000 surveyjs-server
 
 After deployment, the API is accessible at `http://<host>:3000`.
 
-The `.env` file is not copied into the image. To use the `/extract` endpoint, pass the AI settings to the container:
+The `.env` file is not copied into the image. To use the AI features, pass the AI settings to the container:
 
 ```sh
 docker run -d -p 3000:3000 --env-file .env surveyjs-server
@@ -311,15 +315,74 @@ Notes:
 - Rooms are stored in memory. Run a single instance of the service, or route all requests to `/signal` to the same instance. A restart does not interrupt authors who are already connected, but no one else can join their session: to invite more authors, start a new session.
 - Authors behind symmetric NAT or strict firewalls also need a TURN server, which this service does not include. Specify it in the plugin's `invite.iceServers` option.
 
+### Run the AI Assistant
+
+The AI assistant helps form authors in Survey Creator to add questions, edit properties, and write expressions. In a published form, the AI filter lets respondents describe a filter in their own words. Both features send requests to this service, which builds the prompts, calls an AI model, and returns the changes that the model suggests. The browser checks and applies them.
+
+Set the API key of OpenAI or Anthropic as described in [Set Up the AI Keys](#set-up-the-ai-keys), then pass the service URL to the plugins:
+
+```ts
+import { CreatorAIPlugin } from "survey-creator-core/ai";
+import { SurveyAIPlugin } from "survey-core/ai";
+
+// The AI assistant of Survey Creator
+new CreatorAIPlugin(creator, { serviceUrl: "http://localhost:3000/ai" });
+// The AI filter of a form
+new SurveyAIPlugin(survey, { serviceUrl: "http://localhost:3000/ai" });
+```
+
+| Variable | Description |
+| --- | --- |
+| `AI_ASSISTANT_PROVIDER` | `openai` or `anthropic`. If it is empty, the service uses `AI_PROVIDER` or the provider whose API key is set. |
+| `AI_ASSISTANT_MODEL` | A model of the provider. Required for OpenAI. The default Anthropic model is `claude-opus-5-5`. |
+| `AI_ASSISTANT_REASONING_EFFORT` | The reasoning effort of an OpenAI reasoning model, for example, `low`. |
+| `AI_ASSISTANT_ALLOWED_ORIGINS` | The sites that can use the assistant, separated by commas: `https://forms.example.com, https://admin.example.com`. Pages opened from the host of this service or from `localhost` do not need to be listed. |
+| `AI_ASSISTANT_RATE_LIMIT` | The number of steps per minute for each client address. A request to the assistant takes one or more steps. Default value: `60` |
+| `AI_ASSISTANT_SERVICE_TOKEN` | A long random string. If it is set, only a backend that sends this token can use the assistant. |
+| `AI_ASSISTANT_SIGNING_KEY` | A long random string that signs the answers of the assistant. If it is empty, the service creates a key each time it starts. |
+
+#### Protect the Assistant
+
+Every step is billed by the AI provider, so decide who can send steps before you publish the service.
+
+- **Browsers call the service directly.** This is the default mode. The service refuses pages of the sites that are not listed in `AI_ASSISTANT_ALLOWED_ORIGINS` and limits the number of steps for each client address. This stops other sites, but not programs: a program can send any origin. If the service is available from the internet, check your users in `settings.assistantOptions.auth` or use the second mode.
+- **Your backend calls the service.** Set `AI_ASSISTANT_SERVICE_TOKEN` and pass the URL of your backend to the plugins. The backend checks the user, limits the number of steps, and forwards the body of the request to `/ai/step` with the `Authorization: Bearer <token>` header. It can also pass a user ID in the `X-SurveyJS-AI-User` header. In this mode, the service does not check origins and does not limit the number of steps.
+
+To check users or count tokens, set `settings.assistantOptions` in `src/index.ts` before the `createApp()` call. In the following example, `findUser` and `saveUsage` are functions of your application:
+
+```ts
+import { settings } from "./settings";
+
+settings.assistantOptions = {
+  auth: async (request, body) => {
+    // Respondents of a published form use the AI filter, authors use the other features
+    if (body.contextType === "filter") return { ok: true };
+    const user = await findUser(request.headers.get("Authorization"));
+    return { ok: !!user, userId: user?.id };
+  },
+  onUsage: ({ userId, usage }) => saveUsage(userId, usage.inputTokens, usage.outputTokens)
+};
+```
+
+A plugin adds headers to its requests in the `onRequestSending` event. To use another AI model, replace `settings.createAssistantProvider`. To change the prompts, set `settings.assistantPrompts`.
+
+Notes:
+
+- The text of a user and a description of the form are sent to the API of the AI provider. The service does not store or log them.
+- The service does not keep conversations: the browser sends the conversation with each step. If you run several instances of the service, set the same `AI_ASSISTANT_SIGNING_KEY` for all of them. Without this variable, a conversation cannot be continued after a restart: the user has to start a new one.
+- If the service runs behind a proxy, set `TRUST_PROXY=1` as described in [Connect Form Authors for Peer-to-Peer Editing](#connect-form-authors-for-peer-to-peer-editing).
+- Use the same version of `survey-core` and `survey-creator-core` in the service and in your application.
+
 ## Remove the Features You Do Not Need
 
-The service installs the packages of all its endpoints. Schema and response validation requires only `survey-core`: the other SurveyJS and AI packages serve the `/pdf` and `/extract` endpoints and can be removed together with them.
+The service installs the packages of all its endpoints. Schema and response validation requires only `survey-core`: the other SurveyJS and AI packages serve the `/pdf`, `/extract`, and `/ai` endpoints and can be removed together with them.
 
 | Package | Used for | Can be removed |
 | --- | --- | --- |
-| `survey-core` | Schema and response validation. The `/pdf` and `/extract` endpoints also use it to validate the schema. | No |
+| `survey-core` | Schema and response validation. The `/pdf` and `/extract` endpoints also use it to validate the schema, and the `/ai` endpoint uses its AI protocol and prompts. | No |
 | `express` | The HTTP API | No, unless you call the validation functions from your own code |
 | `survey-pdf` | The `/pdf` endpoint | Yes, if you do not generate PDF documents |
+| `survey-creator-core` | The `/ai` endpoint: the prompts of the AI assistant in Survey Creator | Yes, if you do not use the assistant or [use only the AI filter](#remove-the-ai-assistant) |
 | `ai-form-response-extractor` | The `/extract` endpoint | Yes, if you do not extract responses |
 | `openai` | The `/extract` endpoint with the OpenAI provider | Yes, if you use Anthropic or Ollama, or do not extract responses |
 | `@anthropic-ai/sdk` | The `/extract` endpoint with the Anthropic provider | Yes, if you use OpenAI or Ollama, or do not extract responses |
@@ -328,10 +391,10 @@ The service installs the packages of all its endpoints. Schema and response vali
 ### Keep Validation Only
 
 ```sh
-npm uninstall survey-pdf ai-form-response-extractor openai @anthropic-ai/sdk sharp
+npm uninstall survey-pdf survey-creator-core ai-form-response-extractor openai @anthropic-ai/sdk sharp
 ```
 
-Then remove the code of these features, as described in the three sections below. The service keeps the `/schema` and `/response` endpoints and depends on `survey-core` and `express` only.
+Then remove the code of these features, as described in the sections below. The service keeps the `/schema` and `/response` endpoints and depends on `survey-core` and `express` only.
 
 After that, `src/validator.ts` and `src/settings.ts` import nothing but `survey-core`. To validate schemas and responses inside your own Node.js application instead of over HTTP, copy these two files and call `validateSchema(schema)` and `validateResponse(schema, response)`. In this case, you do not need `express` either.
 
@@ -346,7 +409,7 @@ npm uninstall survey-pdf
 - In `src/settings.ts`, remove the `createPdfModel` and `pdfDocOptions` settings and the `survey-pdf` import.
 - In `tests/app.test.ts`, remove the `POST /pdf` tests.
 
-Without `survey-pdf`, the service does not require a commercial SurveyJS license.
+Without `survey-pdf` and `survey-creator-core`, the service does not require a commercial SurveyJS license.
 
 ### Remove AI Extraction
 
@@ -354,19 +417,32 @@ Without `survey-pdf`, the service does not require a commercial SurveyJS license
 npm uninstall ai-form-response-extractor openai @anthropic-ai/sdk sharp
 ```
 
-- Delete `src/extractor.ts`, `src/provider.ts`, `tests/extractor.test.ts`, and `tests/provider.test.ts`.
-- In `src/app.ts`, remove the `/extract` route, the `express.json()` parser registered for `/extract`, and the imports from `./extractor` and `./provider`.
+- Delete `src/extractor.ts`, `src/provider.ts`, `tests/extractor.test.ts`, and `tests/provider.test.ts`. If you also remove the AI assistant, delete `src/ai-config.ts`.
+- In `src/app.ts`, remove the `/extract` route, the `express.json()` parser registered for `/extract`, and the imports from `./extractor`, `./provider`, and `./settings`.
 - In `src/settings.ts`, remove the `createAiProvider`, `extractionOptions`, and `extractBodyLimit` settings and the imports from `ai-form-response-extractor` and `./provider`.
-- In `.env.example`, remove the AI settings.
+- In `.env.example`, remove the `AI_MODEL` and Ollama settings. If you also remove the AI assistant, remove the other AI settings.
 - In `tests/app.test.ts`, remove the `POST /extract` tests and the `AiConfigurationError` import.
 
 ### Remove Signaling
 
 The signaling service does not use any packages, but it is open to anyone who can reach the server. If you do not need peer-to-peer editing, remove its code:
 
-- Delete `src/signaling.ts`, `src/signaling-store.ts`, `src/rate-limiter.ts`, `src/client-address.ts`, and the tests with the same names in the `tests` folder.
+- Delete `src/signaling.ts`, `src/signaling-store.ts`, and the tests with the same names in the `tests` folder. If you also remove the AI assistant, delete `src/rate-limiter.ts`, `src/client-address.ts`, their tests, and `tests/test-server.ts`.
 - In `src/app.ts`, remove the `/signal` route and the `createSignalingRouter` import.
 - In `src/settings.ts`, remove the `signalingLimits` setting and the import from `./signaling-store`.
+
+### Remove the AI Assistant
+
+```sh
+npm uninstall survey-creator-core
+```
+
+- Delete `src/assistant.ts`, `src/assistant-handler.ts`, `src/assistant-provider.ts`, and the files whose names start with `assistant` in the `tests` folder.
+- In `src/app.ts`, remove the `/ai` route and the `createAssistantRouter` import.
+- In `src/settings.ts`, remove the `assistantPrompts`, `createAssistantProvider`, and `assistantOptions` settings and the imports from `survey-core/ai`, `survey-core/ai/prompts`, `survey-creator-core/ai/prompts`, `./assistant-handler`, and `./assistant-provider`.
+- In `.env.example`, remove the `AI_ASSISTANT_*` settings.
+
+If you use only the AI filter of forms, keep this code and uninstall `survey-creator-core`. In `src/settings.ts`, set `assistantPrompts` to `surveyCorePrompts` and remove the `creatorPrompts` import. In the `tests` folder, delete the files whose names start with `assistant`: they test the assistant with the prompts of Survey Creator.
 
 ### Keep AI Extraction with One Provider
 
@@ -395,4 +471,8 @@ SurveyJS Server is distributed under the [MIT license](https://github.com/survey
 
 The `/pdf` endpoint uses SurveyJS PDF Generator, which is not available for free commercial use and requires a [commercial license](https://surveyjs.io/licensing). Without a license key, an alert banner appears at the top of each page in a generated document. To activate your license, follow the instructions on the following page: [How to Remove the Alert Banner](https://surveyjs.io/remove-alert-banner). If you do not generate PDF documents, you can [remove this endpoint](#remove-pdf-generation) together with the `survey-pdf` package.
 
-The `/extract` endpoint uses SurveyJS AI Form Response Extractor, which is distributed under the MIT license. Requests to OpenAI and Anthropic are billed by these providers.
+The `/ai` endpoint uses the prompts of Survey Creator (`survey-creator-core`), which also requires a [commercial license](https://surveyjs.io/licensing). The prompts of the AI filter are a part of `survey-core`, which is distributed under the MIT license.
+
+The `/extract` endpoint uses SurveyJS AI Form Response Extractor, which is distributed under the MIT license.
+
+Requests to OpenAI and Anthropic are billed by these providers.
