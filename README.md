@@ -296,7 +296,7 @@ The plugin sends the following requests. You do not need to send them yourself:
 
 Browsers encrypt the descriptions with a secret from the invite link. The service cannot read them, does not log them, and never receives the form.
 
-The service does not require authorization and accepts requests from any origin. To prevent misuse, it limits the number of requests (120 per minute) and rooms (20) for each client address. To change the limits, set `settings.signalingLimits` in `src/settings.ts`:
+The service does not require authorization and accepts requests from any origin. To prevent misuse, it limits the number of requests (120 per minute) and rooms (20) for each client address. Addresses of one IPv6 `/64` network count as one client. All clients together can keep up to 10,000 rooms and 64 MB of unread descriptions. To change the limits, set `settings.signalingLimits` in `src/index.ts` before the `createApp()` call:
 
 ```ts
 import { settings } from "./settings";
@@ -306,7 +306,7 @@ settings.signalingLimits = { ...settings.signalingLimits, requestsPerMinute: 300
 
 Notes:
 
-- If the service runs behind a proxy or load balancer, set the `TRUST_PROXY` environment variable to `1`. Otherwise, all clients share the proxy's address and its limits. Do not set this variable if clients connect to the service directly: they could then send any address.
+- If the service runs behind a proxy or load balancer, set the `TRUST_PROXY` environment variable to `1`. Otherwise, all clients share the proxy's address and its limits. The service trusts one proxy, the one that connects to it. Do not set this variable if clients connect to the service directly: they could then send any address.
 - Browsers allow a page opened over HTTPS to call only HTTPS services. In production, publish the service over HTTPS.
 - Rooms are stored in memory. Run a single instance of the service, or route all requests to `/signal` to the same instance. A restart does not interrupt authors who are already connected, but no one else can join their session: to invite more authors, start a new session.
 - Authors behind symmetric NAT or strict firewalls also need a TURN server, which this service does not include. Specify it in the plugin's `invite.iceServers` option.
@@ -364,7 +364,7 @@ npm uninstall ai-form-response-extractor openai @anthropic-ai/sdk sharp
 
 The signaling service does not use any packages, but it is open to anyone who can reach the server. If you do not need peer-to-peer editing, remove its code:
 
-- Delete `src/signaling.ts`, `src/signaling-store.ts`, `src/rate-limiter.ts`, and their tests (`tests/signaling.test.ts`, `tests/signaling-store.test.ts`, and `tests/rate-limiter.test.ts`).
+- Delete `src/signaling.ts`, `src/signaling-store.ts`, `src/rate-limiter.ts`, `src/client-address.ts`, and the tests with the same names in the `tests` folder.
 - In `src/app.ts`, remove the `/signal` route and the `createSignalingRouter` import.
 - In `src/settings.ts`, remove the `signalingLimits` setting and the import from `./signaling-store`.
 

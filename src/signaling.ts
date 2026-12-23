@@ -1,4 +1,5 @@
 import express, { Request, Response, Router } from "express";
+import { getClientKey } from "./client-address";
 import { RateLimiter } from "./rate-limiter";
 import { settings } from "./settings";
 import { ISignalingResult, SignalingStore } from "./signaling-store";
@@ -43,7 +44,7 @@ export function createSignalingRouter(): Router {
   });
 
   router.use((req, res, next) => {
-    if (limiter.allow(req.ip || "")) next();
+    if (limiter.allow(getClientKey(req.ip))) next();
     else send(res, { status: 429, body: { error: "too many requests" } });
   });
 
@@ -51,7 +52,7 @@ export function createSignalingRouter(): Router {
   router.use(express.json({ limit: "32kb", type: () => true }));
 
   router.route("/rooms")
-    .post((req, res) => send(res, store.createRoom(req.body?.roomId, req.ip || "")))
+    .post((req, res) => send(res, store.createRoom(req.body?.roomId, getClientKey(req.ip))))
     .all(methodNotAllowed);
 
   router.route("/rooms/:roomId")

@@ -166,6 +166,25 @@ describe("/signal: limits", () => {
     expect((await from("10.0.0.2")).status).toBe(404);
     expect((await from("6.6.6.6, 10.0.0.2")).status).toBe(429);
   });
+
+  test("the addresses of one IPv6 network share the limit of requests", async () => {
+    process.env.TRUST_PROXY = "1";
+    const url = await startLimited({ requestsPerMinute: 1 });
+    const from = (ip: string) => send("GET", "/rooms/r1/answers/c1", { url, headers: { "X-Forwarded-For": ip } });
+    expect((await from("2001:db8:1:2::1")).status).toBe(404);
+    expect((await from("2001:db8:1:2::2")).status).toBe(429);
+    expect((await from("2001:db8:1:3::1")).status).toBe(404);
+  });
+
+  test("the addresses of one IPv6 network share the limit of rooms", async () => {
+    process.env.TRUST_PROXY = "1";
+    const url = await startLimited({ roomsPerIp: 1 });
+    const create = (roomId: string, ip: string) =>
+      send("POST", "/rooms", { url, body: { roomId }, headers: { "X-Forwarded-For": ip } });
+    expect((await create("r1", "2001:db8:1:2::1")).status).toBe(201);
+    expect((await create("r2", "2001:db8:1:2::2")).status).toBe(429);
+    expect((await create("r2", "2001:db8:1:3::1")).status).toBe(201);
+  });
 });
 
 describe("GET /health", () => {
