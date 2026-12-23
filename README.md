@@ -1,6 +1,6 @@
 # SurveyJS Server
 
-A backend service for SurveyJS forms. Use it to detect configuration errors in survey JSON schemas, verify that collected responses conform to the corresponding schema, generate PDF documents, and read responses from filled-in paper forms.
+A backend service for SurveyJS forms. Use it to detect configuration errors in survey JSON schemas, verify that collected responses conform to the corresponding schema, generate PDF documents, read responses from filled-in paper forms, and connect form authors who edit a form together.
 
 ## Overview
 
@@ -11,6 +11,7 @@ SurveyJS Server helps you:
 - Catch issues early during development or before persisting survey data.
 - Generate a PDF document from a survey schema, optionally filled with a user response.
 - Extract a user response from a scanned, photographed, or PDF copy of a filled-in form by using AI.
+- Connect the browsers of form authors for peer-to-peer collaborative editing in Survey Creator.
 
 The service can be deployed as part of your backend infrastructure and exposed via a simple HTTP API.
 
@@ -20,6 +21,8 @@ The service can be deployed as part of your backend infrastructure and exposed v
 | `POST /response` | [Validate a user response](#validate-a-user-response) | `survey-core` |
 | `POST /pdf` | [Generate a PDF document](#generate-a-pdf-document) | `survey-core`, `survey-pdf` |
 | `POST /extract` | [Extract a response from a filled-in form](#extract-a-response-from-a-filled-in-form) | `survey-core`, `ai-form-response-extractor`, and an AI provider SDK |
+| `/signal/rooms` | [Connect form authors for peer-to-peer editing](#connect-form-authors-for-peer-to-peer-editing) | &ndash; |
+| `GET /health` | Check that the service is running: returns status 200 and `{"ok":true}` | &ndash; |
 
 Validation requires only `survey-core`. PDF generation and AI extraction are optional: if you do not need them, you can [remove their packages](#remove-the-features-you-do-not-need).
 
@@ -34,7 +37,7 @@ npm i
 npm run dev
 ```
 
-Once started, the service is available at `http://localhost:3000`.
+Once started, the service is available at `http://localhost:3000`. To use another port, set the `PORT` environment variable.
 
 ### Set Up the AI Keys
 
@@ -264,9 +267,53 @@ Notes:
 - Signature Pad, HTML, Image, and File Upload questions are not extracted.
 - To help the AI with a particular form or question, add an `aiHint` string to the schema root or to a question. The `/schema` endpoint reports this property as unknown (a warning).
 
+### Connect Form Authors for Peer-to-Peer Editing
+
+In Survey Creator, an author can invite others to edit a form together. In a peer-to-peer session, the form is sent directly between the authors' browsers. Before browsers connect, they exchange WebRTC connection descriptions through a signaling service. This server provides such a service under `/signal`. Pass the server URL to the collaboration plugin:
+
+```ts
+import { CollaborationPlugin } from "survey-creator-core/collaboration";
+
+const collab = new CollaborationPlugin(creator, {
+  invite: {
+    name: participantName,
+    signaling: "http://localhost:3000"
+  }
+});
+creator.addPlugin("collaboration", collab);
+```
+
+The plugin sends the following requests. You do not need to send them yourself:
+
+| Request | Sent by | Purpose |
+| --- | --- | --- |
+| `POST /signal/rooms` | Host | Create a room and get a host token |
+| `DELETE /signal/rooms/{roomId}` | Host | Close the room |
+| `POST /signal/rooms/{roomId}/offers` | Guest | Send a connection offer |
+| `GET /signal/rooms/{roomId}/offers` | Host | Take the waiting offers |
+| `PUT /signal/rooms/{roomId}/answers/{clientId}` | Host | Answer a guest's offer |
+| `GET /signal/rooms/{roomId}/answers/{clientId}` | Guest | Take the answer |
+
+Browsers encrypt the descriptions with a secret from the invite link. The service cannot read them, does not log them, and never receives the form.
+
+The service does not require authorization and accepts requests from any origin. To prevent misuse, it limits the number of requests (120 per minute) and rooms (20) for each client address. To change the limits, set `settings.signalingLimits` in `src/settings.ts`:
+
+```ts
+import { settings } from "./settings";
+
+settings.signalingLimits = { ...settings.signalingLimits, requestsPerMinute: 300 };
+```
+
+Notes:
+
+- If the service runs behind a proxy or load balancer, set the `TRUST_PROXY` environment variable to `1`. Otherwise, all clients share the proxy's address and its limits. Do not set this variable if clients connect to the service directly: they could then send any address.
+- Browsers allow a page opened over HTTPS to call only HTTPS services. In production, publish the service over HTTPS.
+- Rooms are stored in memory. Run a single instance of the service, or route all requests to `/signal` to the same instance. A restart does not interrupt authors who are already connected, but no one else can join their session: to invite more authors, start a new session.
+- Authors behind symmetric NAT or strict firewalls also need a TURN server, which this service does not include. Specify it in the plugin's `invite.iceServers` option.
+
 ## Remove the Features You Do Not Need
 
-The service installs the packages of all four endpoints. Schema and response validation requires only `survey-core`: the other SurveyJS and AI packages serve the `/pdf` and `/extract` endpoints and can be removed together with them.
+The service installs the packages of all its endpoints. Schema and response validation requires only `survey-core`: the other SurveyJS and AI packages serve the `/pdf` and `/extract` endpoints and can be removed together with them.
 
 | Package | Used for | Can be removed |
 | --- | --- | --- |
@@ -284,7 +331,7 @@ The service installs the packages of all four endpoints. Schema and response val
 npm uninstall survey-pdf ai-form-response-extractor openai @anthropic-ai/sdk sharp
 ```
 
-Then remove the code that uses these packages, as described in the two sections below. The service keeps the `/schema` and `/response` endpoints and depends on `survey-core` and `express` only.
+Then remove the code of these features, as described in the three sections below. The service keeps the `/schema` and `/response` endpoints and depends on `survey-core` and `express` only.
 
 After that, `src/validator.ts` and `src/settings.ts` import nothing but `survey-core`. To validate schemas and responses inside your own Node.js application instead of over HTTP, copy these two files and call `validateSchema(schema)` and `validateResponse(schema, response)`. In this case, you do not need `express` either.
 
@@ -307,11 +354,19 @@ Without `survey-pdf`, the service does not require a commercial SurveyJS license
 npm uninstall ai-form-response-extractor openai @anthropic-ai/sdk sharp
 ```
 
-- Delete `src/extractor.ts`, `src/provider.ts`, `tests/extractor.test.ts`, `tests/provider.test.ts`, and `.env.example`.
+- Delete `src/extractor.ts`, `src/provider.ts`, `tests/extractor.test.ts`, and `tests/provider.test.ts`.
 - In `src/app.ts`, remove the `/extract` route, the `express.json()` parser registered for `/extract`, and the imports from `./extractor` and `./provider`.
 - In `src/settings.ts`, remove the `createAiProvider`, `extractionOptions`, and `extractBodyLimit` settings and the imports from `ai-form-response-extractor` and `./provider`.
-- In `src/index.ts`, remove the line that loads the `.env` file.
+- In `.env.example`, remove the AI settings.
 - In `tests/app.test.ts`, remove the `POST /extract` tests and the `AiConfigurationError` import.
+
+### Remove Signaling
+
+The signaling service does not use any packages, but it is open to anyone who can reach the server. If you do not need peer-to-peer editing, remove its code:
+
+- Delete `src/signaling.ts`, `src/signaling-store.ts`, `src/rate-limiter.ts`, and their tests (`tests/signaling.test.ts`, `tests/signaling-store.test.ts`, and `tests/rate-limiter.test.ts`).
+- In `src/app.ts`, remove the `/signal` route and the `createSignalingRouter` import.
+- In `src/settings.ts`, remove the `signalingLimits` setting and the import from `./signaling-store`.
 
 ### Keep AI Extraction with One Provider
 

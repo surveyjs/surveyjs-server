@@ -2,6 +2,7 @@ import { Model, IDataVerificationOptions } from "survey-core";
 import { SurveyPDF, IDocOptions } from "survey-pdf";
 import { LLMProvider, ExtractionOptions } from "ai-form-response-extractor";
 import { createProviderFromEnv } from "./provider";
+import { DEFAULT_SIGNALING_LIMITS, ISignalingLimits } from "./signaling-store";
 
 export interface IValidatorSettings {
   /**
@@ -58,6 +59,11 @@ export interface IValidatorSettings {
    * which are about a third larger than the original files.
    */
   extractBodyLimit: string | number;
+  /**
+   * Limits of the signaling service (`/signal`), which is open to anyone who can reach the server.
+   * They are applied when the application is created.
+   */
+  signalingLimits: ISignalingLimits;
 }
 
 export const settings: IValidatorSettings = {
@@ -67,5 +73,6 @@ export const settings: IValidatorSettings = {
   pdfDocOptions: {},
   createAiProvider: (): LLMProvider => createProviderFromEnv(),
   extractionOptions: {},
-  extractBodyLimit: "20mb"
+  extractBodyLimit: "20mb",
+  signalingLimits: DEFAULT_SIGNALING_LIMITS
 };

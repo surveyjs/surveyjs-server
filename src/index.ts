@@ -6,7 +6,9 @@ if (existsSync(".env")) process.loadEnvFile(".env");
 
 const app = createApp();
 
-app.listen(3000);
+const port = Number(process.env.PORT) || 3000;
+
+app.listen(port);
 
 // eslint-disable-next-line no-console
-console.info("Application is running on http://localhost:3000");
+console.info(`Application is running on http://localhost:${port}`);
